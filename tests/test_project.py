@@ -79,7 +79,7 @@ class TestProject:
                 tag="default",
             )
             ff = peprs.Project(get_path_to_example_file(namespace, name))
-            expected_config = ff.config.copy()
+            expected_config = {**ff.config}
             expected_config["description"] = description
             expected_config["name"] = name
             assert kk == expected_config
