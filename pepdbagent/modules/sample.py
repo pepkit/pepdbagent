@@ -2,7 +2,7 @@ import datetime
 import logging
 
 import peprs
-from sqlalchemy import and_, select
+from sqlalchemy import Select, and_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -131,16 +131,10 @@ class PEPDatabaseSample:
                 Samples.sample_name == sample_name,
             )
         )
-        project_statement = select(Projects).where(
-            and_(
-                Projects.namespace == namespace,
-                Projects.name == name,
-                Projects.tag == tag,
-            )
-        )
+        project_statement = self._lock_project_statement(namespace, name, tag)
         with Session(self._sa_engine) as session:
-            sample_mapping = session.scalar(statement)
             project_mapping = session.scalar(project_statement)
+            sample_mapping = session.scalar(statement)
 
             if sample_mapping:
                 if full_update:
@@ -193,13 +187,7 @@ class PEPDatabaseSample:
         """
 
         with Session(self._sa_engine) as session:
-            project_statement = select(Projects).where(
-                and_(
-                    Projects.namespace == namespace,
-                    Projects.name == name,
-                    Projects.tag == tag,
-                )
-            )
+            project_statement = self._lock_project_statement(namespace, name, tag)
             # project mapping is needed to update number of samples, last_update_date and get sample_index_key
             project_mapping = session.scalar(project_statement)
             try:
@@ -222,17 +210,7 @@ class PEPDatabaseSample:
                 raise SampleAlreadyExistsError(
                     f"Sample {namespace}/{name}:{tag}?{sample_name} already exists in the database"
                 )
-            elif sample_mapping and overwrite:
-                self.update(
-                    namespace=namespace,
-                    name=name,
-                    tag=tag,
-                    sample_name=sample_name,
-                    update_dict=sample_dict,
-                    full_update=True,
-                )
-                return None
-            else:
+            elif not sample_mapping:
                 sample_mapping = Samples(
                     sample=sample_dict,
                     project_id=project_mapping.id,
@@ -247,6 +225,45 @@ class PEPDatabaseSample:
 
                 session.add(sample_mapping)
                 session.commit()
+                return None
+
+        # Only after the session above has released its lock, since update takes it again
+        self.update(
+            namespace=namespace,
+            name=name,
+            tag=tag,
+            sample_name=sample_name,
+            update_dict=sample_dict,
+            full_update=True,
+        )
+
+    @staticmethod
+    def _lock_project_statement(namespace: str, name: str, tag: str) -> Select:
+        """Select a project and lock its row until the transaction ends.
+
+        Writers to one project have to take turns. Otherwise two samples added at once
+        get the same parent_guid, which hides one from the project, and two updates of
+        one sample each overwrite the other. Read samples only after taking the lock.
+
+        Args:
+            namespace: Namespace of the project.
+            name: Name of the project.
+            tag: Tag of the project.
+
+        Returns:
+            Statement that selects and locks the project.
+        """
+        return (
+            select(Projects)
+            .where(
+                and_(
+                    Projects.namespace == namespace,
+                    Projects.name == name,
+                    Projects.tag == tag,
+                )
+            )
+            .with_for_update(key_share=True, of=Projects)
+        )
 
     def _get_last_sample_guid(self, project_id: int) -> str:
         """Get the guid of the last sample in the project chain.
@@ -305,16 +322,10 @@ class PEPDatabaseSample:
                 Samples.sample_name == sample_name,
             )
         )
-        project_statement = select(Projects).where(
-            and_(
-                Projects.namespace == namespace,
-                Projects.name == name,
-                Projects.tag == tag,
-            )
-        )
+        project_statement = self._lock_project_statement(namespace, name, tag)
         with Session(self._sa_engine) as session:
-            sample_mapping = session.scalar(statement)
             project_mapping = session.scalar(project_statement)
+            sample_mapping = session.scalar(statement)
 
             if sample_mapping:
                 parent_mapping = sample_mapping.parent_mapping
