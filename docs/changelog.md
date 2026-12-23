@@ -3,7 +3,7 @@
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format.
 
 
-## [0.13.2] -- unreleased
+## [0.13.2] -- 2026-12-23
 - Fixed older versions of a project losing rows, or failing to open, when one save edited a row and also changed the row above it. Restoring such a version deleted samples. History saved before this fix is not repaired
 
 ## [0.13.1] -- 2026-12-22
