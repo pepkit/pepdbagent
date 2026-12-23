@@ -287,7 +287,7 @@ class PEPDatabaseSample:
         )
 
     @staticmethod
-    def _get_last_sample_guid(session: Session, project_id: int) -> str:
+    def _get_last_sample_guid(session: Session, project_id: int) -> str | None:
         """Get the guid of the last sample in the project chain.
 
         Args:
@@ -296,12 +296,12 @@ class PEPDatabaseSample:
             project_id: Database id of the project.
 
         Returns:
-            GUID of the last sample.
+            GUID of the last sample, or None if the project has no samples.
         """
         samples = session.scalars(
             select(Samples).where(Samples.project_id == project_id)
         )
-        return order_samples(
+        ordered_samples = order_samples(
             {
                 sample.guid: {
                     "sample": sample.sample,
@@ -310,7 +310,10 @@ class PEPDatabaseSample:
                 }
                 for sample in samples
             }
-        )[-1]["guid"]
+        )
+        if not ordered_samples:
+            return None
+        return ordered_samples[-1]["guid"]
 
     def delete(
         self,

@@ -2,9 +2,17 @@ import copy
 
 import peprs
 import pytest
+from sqlalchemy import and_, select
+from sqlalchemy.orm import Session
 
 from pepdbagent.const import MAX_HISTORY_SAMPLES_NUMBER, PEPHUB_SAMPLE_ID_KEY
-from pepdbagent.exceptions import HistoryNotFoundError
+from pepdbagent.db_utils import (
+    HistoryProjects,
+    HistorySamples,
+    Projects,
+    UpdateTypes,
+)
+from pepdbagent.exceptions import HistoryBrokenError, HistoryNotFoundError
 
 from .utils import PEPDBAgentContextManager
 
@@ -36,6 +44,42 @@ def _old_samples(agent, history_id: int) -> list[dict]:
     return agent.project.get_project_from_history(
         **TARGET, history_id=history_id, raw=True, with_id=True
     )["samples"]
+
+
+def _write_old_history_entry(
+    agent,
+    guid: str,
+    parent_guid: str | None,
+    sample_json: dict,
+    change_type: UpdateTypes,
+) -> int:
+    """Write a history entry by hand, the way a version before 0.13.2 would have."""
+    with Session(agent.pep_db_engine.engine) as session:
+        project_id = session.scalar(
+            select(Projects.id).where(
+                and_(
+                    Projects.namespace == TARGET["namespace"],
+                    Projects.name == TARGET["name"],
+                    Projects.tag == TARGET["tag"],
+                )
+            )
+        )
+        entry = HistoryProjects(
+            project_id=project_id,
+            user=TARGET["namespace"],
+            project_yaml=agent.project.get_config(**TARGET),
+            sample_changes_mapping=[
+                HistorySamples(
+                    guid=guid,
+                    parent_guid=parent_guid,
+                    sample_json=sample_json,
+                    change_type=change_type,
+                )
+            ],
+        )
+        session.add(entry)
+        session.commit()
+        return entry.id
 
 
 @pytest.mark.skipif(
@@ -509,3 +553,58 @@ class TestProjectHistory:
                 record_history=False,
             )
             assert agent.project.get_history(namespace, name, "default").history == []
+
+    def test_broken_old_history_is_refused(self):
+        """History from before 0.13.2 that lost a row's position is not replayed."""
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            before = copy.deepcopy(agent.project.get(**TARGET, with_id=True)["samples"])
+            history_id = _write_old_history_entry(
+                agent,
+                guid=before[1][PEPHUB_SAMPLE_ID_KEY],
+                parent_guid=None,
+                sample_json={
+                    key: value
+                    for key, value in before[1].items()
+                    if key != PEPHUB_SAMPLE_ID_KEY
+                },
+                change_type=UpdateTypes.UPDATE,
+            )
+
+            with pytest.raises(HistoryBrokenError):
+                _old_samples(agent, history_id)
+
+            with pytest.raises(HistoryBrokenError):
+                agent.project.restore(**TARGET, history_id=history_id)
+
+            assert agent.project.get(**TARGET, with_id=True)["samples"] == before
+
+    def test_record_of_a_sample_that_is_gone_is_ignored(self):
+        """Versions before 0.13.2 left records of rows they deleted without recording."""
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            before = copy.deepcopy(agent.project.get(**TARGET, with_id=True)["samples"])
+            history_id = _write_old_history_entry(
+                agent,
+                guid="guid-of-a-row-that-is-gone",
+                parent_guid=None,
+                sample_json={"sample_name": "gone"},
+                change_type=UpdateTypes.INSERT,
+            )
+
+            assert _old_samples(agent, history_id) == before
+
+    def test_folding_history_entries_one_after_another(self):
+        """Deleting the newest entry, then the next, then the last one left."""
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            before = copy.deepcopy(agent.project.get(**TARGET, with_id=True)["samples"])
+            first = _save_table(agent, lambda samples: _edit(samples[1]))
+            second = _save_table(agent, lambda samples: samples.pop(0))
+            third = _save_table(
+                agent, lambda samples: samples.append(NEW_SAMPLE.copy())
+            )
+
+            agent.project.delete_history(**TARGET, history_id=third)
+            agent.project.delete_history(**TARGET, history_id=second)
+            assert _old_samples(agent, first) == before
+
+            agent.project.delete_history(**TARGET, history_id=first)
+            assert agent.project.get_history(**TARGET).history == []

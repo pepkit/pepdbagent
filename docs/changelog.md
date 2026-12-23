@@ -8,9 +8,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Project history now records changes made one sample at a time through the API, and projects that are overwritten. Before this, an older version could show the newer content, or fail to open at all
 - Projects with more than 2000 samples now get history too. A single save that changes more than 2000 samples is still not recorded, but it now clears the project's older history instead of leaving it wrong
 - Deleting one history entry no longer makes every older entry wrong; its changes are folded into the entry before it
-- Overwriting a POP no longer turns it into a plain PEP
+- Overwriting a POP no longer turns it into a plain PEP, whether or not the caller sets `pop`. Clear the flag with `update`
 - Project listings now break ties on the project id, so a project can no longer appear on two pages of results, or on none
 - `create` takes `record_history` (default True). A bulk loader that re-uploads generated projects can set it False to skip the copy of the replaced version, which otherwise costs about twice the project's stored sample data per run
+- An older version that cannot be rebuilt now raises `HistoryBrokenError` instead of opening with rows missing. Restoring such a version used to delete the rest of the project. History saved before this release can be damaged this way, and those versions can no longer be opened
+- A project whose samples were all deleted can be read again, and a sample can be added back to it
+- A history record naming a sample that is already gone, which versions before this one could leave behind, no longer raises when an older version is opened
+- Saving a sample table now recomputes the project digest. Before this it was only computed when a project was created or overwritten, so the digest the annotation API reports stopped describing the sample table after any edit. A rename or a privacy change still leaves it alone
 
 ## [0.13.1] -- 2026-12-22
 - Fixed samples disappearing from a project, and results being lost, when several jobs wrote to the project at once ([pephubclient #52](https://github.com/pepkit/pephubclient/issues/52)). This covers single samples and whole-table saves. Saving a table still replaces anything written since that table was loaded

@@ -39,6 +39,7 @@ from pepdbagent.db_utils import (
     lock_project_statement,
 )
 from pepdbagent.exceptions import (
+    HistoryBrokenError,
     HistoryNotFoundError,
     PEPDatabaseAgentError,
     ProjectDuplicatedSampleGUIDsError,
@@ -572,7 +573,10 @@ class PEPDatabaseProject:
                 found_prj.last_update_date = datetime.datetime.now(
                     datetime.timezone.utc
                 )
-                found_prj.pop = pop
+                # An overwrite that doesn't ask for a POP must not quietly turn one
+                # into a plain PEP: callers that only replace the content leave `pop`
+                # at its default. Clearing the flag is done through `update`.
+                found_prj.pop = pop or bool(found_prj.pop)
 
                 # Deleting old samples and subsamples
                 if found_prj.samples_mapping:
@@ -759,6 +763,23 @@ class PEPDatabaseProject:
                         session.add(new_history)
 
                     found_prj.number_of_samples = len(update_dict["samples"])
+
+                    # The digest describes the sample table, so a save that changes the
+                    # table has to recompute it. `_update_samples` has already dropped
+                    # the sample ids, which are not part of the digest, but drop them
+                    # again so this does not depend on that.
+                    found_prj.digest = create_digest(
+                        {
+                            SAMPLE_RAW_DICT_KEY: [
+                                {
+                                    key: value
+                                    for key, value in sample.items()
+                                    if key != PEPHUB_SAMPLE_ID_KEY
+                                }
+                                for sample in update_dict["samples"]
+                            ]
+                        }
+                    )
 
                 if "subsamples" in update_dict:
                     if found_prj.subsamples_mapping:
@@ -1453,7 +1474,28 @@ class PEPDatabaseProject:
                     project_config = result.project_yaml
                     break
 
-        samples_list = order_samples(sample_dict)
+        # Samples are a linked list, so a chain with no start, or one that does not
+        # reach every row, means the replay did not add up. That happens on history
+        # written before 0.13.2, which could drop a row's change of position. Returning
+        # the rows that happen to be reachable would hide the loss, and `restore` would
+        # then delete the rest of the project.
+        try:
+            samples_list = order_samples(sample_dict)
+        except ValueError as error:
+            raise HistoryBrokenError(
+                f"Version '{history_id}' of '{namespace}/{name}:{tag}' has no first "
+                f"sample. It was saved by a version of pepdbagent that recorded "
+                f"history wrongly, and cannot be opened or restored."
+            ) from error
+
+        if len(samples_list) != len(sample_dict):
+            raise HistoryBrokenError(
+                f"Version '{history_id}' of '{namespace}/{name}:{tag}' reaches "
+                f"{len(samples_list)} of {len(sample_dict)} samples. It was saved by a "
+                f"version of pepdbagent that recorded history wrongly, and cannot be "
+                f"opened or restored."
+            )
+
         ordered_samples_list = [sample["sample"] for sample in samples_list]
 
         if not with_id:
@@ -1491,14 +1533,22 @@ class PEPDatabaseProject:
         for sample_change in change.sample_changes_mapping:
             sample_id = sample_change.guid
 
-            if sample_change.change_type == UpdateTypes.UPDATE:
-                sample_dict[sample_id]["sample"] = sample_change.sample_json
-                sample_dict[sample_id]["sample"][PEPHUB_SAMPLE_ID_KEY] = (
-                    sample_change.guid
-                )
+            if (
+                sample_change.change_type == UpdateTypes.UPDATE
+                and sample_id in sample_dict
+            ):
+                sample_dict[sample_id]["sample"] = {
+                    **sample_change.sample_json,
+                    PEPHUB_SAMPLE_ID_KEY: sample_id,
+                }
                 sample_dict[sample_id]["parent_guid"] = sample_change.parent_guid
 
-            elif sample_change.change_type == UpdateTypes.DELETE:
+            # A DELETE record puts the row back. So does an UPDATE record whose row is
+            # already gone: versions before 0.13.2 did not record single-sample deletes,
+            # so an earlier change of a row deleted that way is still on file. Putting
+            # the row back is the closest the older version can get, and a chain that
+            # does not add up is caught by the caller.
+            elif sample_change.change_type in (UpdateTypes.UPDATE, UpdateTypes.DELETE):
                 sample_dict[sample_id] = {
                     "sample": {
                         **sample_change.sample_json,
@@ -1509,7 +1559,8 @@ class PEPDatabaseProject:
                 }
 
             elif sample_change.change_type == UpdateTypes.INSERT:
-                del sample_dict[sample_id]
+                # Already gone, so there is nothing left to take away.
+                sample_dict.pop(sample_id, None)
 
         return sample_dict
 

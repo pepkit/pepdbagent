@@ -290,6 +290,96 @@ class TestProjectUpdate:
     @pytest.mark.parametrize(
         "namespace, name",
         [
+            ["namespace1", "amendments1"],
+        ],
+    )
+    def test_sample_update_recomputes_digest(self, namespace, name):
+        """The digest describes the sample table, so a save of the table must change it."""
+        with PEPDBAgentContextManager(add_data=True) as agent:
+
+            def digest():
+                return (
+                    agent.annotation.get(
+                        namespace=namespace, name=name, tag="default", admin=[namespace]
+                    )
+                    .results[0]
+                    .digest
+                )
+
+            before = digest()
+
+            prj = agent.project.get(
+                namespace=namespace, name=name, tag="default", with_id=True
+            )
+            prj["samples"][0]["protocol"] = "changed"
+            agent.project.update(
+                namespace=namespace,
+                name=name,
+                tag="default",
+                update_dict={"project": peprs.Project.from_dict(prj)},
+            )
+            after = digest()
+            assert after != before
+
+            # Saving the same table back gives the digest it had before
+            prj = agent.project.get(
+                namespace=namespace, name=name, tag="default", with_id=True
+            )
+            prj["samples"][0]["protocol"] = "RRBS"
+            agent.project.update(
+                namespace=namespace,
+                name=name,
+                tag="default",
+                update_dict={"project": peprs.Project.from_dict(prj)},
+            )
+            assert digest() == before
+
+            # A rename leaves it alone
+            agent.project.update(
+                namespace=namespace,
+                name=name,
+                tag="default",
+                update_dict={"description": "a new description"},
+            )
+            assert digest() == before
+
+    @pytest.mark.parametrize(
+        "namespace, name",
+        [
+            ["namespace1", "amendments1"],
+        ],
+    )
+    def test_overwrite_keeps_pop_without_the_flag(self, namespace, name):
+        """A caller that only replaces the content must not clear the POP flag."""
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            agent.project.update(
+                namespace=namespace,
+                name=name,
+                tag="default",
+                update_dict={"pop": True},
+            )
+            prj = agent.project.get(namespace=namespace, name=name, tag="default")
+
+            agent.project.create(
+                project=prj,
+                namespace=namespace,
+                name=name,
+                tag="default",
+                overwrite=True,
+            )
+
+            pop = (
+                agent.annotation.get(
+                    namespace=namespace, name=name, tag="default", admin=[namespace]
+                )
+                .results[0]
+                .pop
+            )
+            assert pop is True
+
+    @pytest.mark.parametrize(
+        "namespace, name",
+        [
             ["namespace1", "basic"],
         ],
     )

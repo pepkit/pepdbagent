@@ -269,3 +269,16 @@ class TestSamples:
             assert len(samples) == before + 20
             updated = agent.sample.get(**project, sample_name="pig_0h")
             assert {f"result{i}" for i in range(20)} <= updated.keys()
+
+    def test_sample_can_be_added_to_an_emptied_project(self):
+        """Deleting every sample must not make the project unreadable or unwritable."""
+        project = dict(namespace="namespace1", name="amendments1", tag="default")
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            for sample in agent.project.get(**project, raw=True)["samples"]:
+                agent.sample.delete(**project, sample_name=sample["sample_name"])
+
+            assert agent.project.get(**project, raw=True)["samples"] == []
+
+            agent.sample.add(**project, sample_dict={"sample_name": "first_again"})
+            samples = agent.project.get(**project, raw=True)["samples"]
+            assert [sample["sample_name"] for sample in samples] == ["first_again"]
