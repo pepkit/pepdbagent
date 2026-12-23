@@ -483,6 +483,7 @@ class PEPDatabaseProject:
                         private=is_private,
                         pep_schema=pep_schema,
                         description=description,
+                        pop=pop,
                     )
                     return None
 

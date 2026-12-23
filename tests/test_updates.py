@@ -255,6 +255,41 @@ class TestProjectUpdate:
     @pytest.mark.parametrize(
         "namespace, name",
         [
+            ["namespace1", "amendments1"],
+        ],
+    )
+    def test_overwrite_keeps_pop(self, namespace, name):
+        """Overwriting a POP without resending the flag must not turn it into a plain PEP."""
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            agent.project.update(
+                namespace=namespace,
+                name=name,
+                tag="default",
+                update_dict={"pop": True},
+            )
+            prj = agent.project.get(namespace=namespace, name=name, tag="default")
+
+            agent.project.create(
+                project=prj,
+                namespace=namespace,
+                name=name,
+                tag="default",
+                overwrite=True,
+                pop=True,
+            )
+
+            pop = (
+                agent.annotation.get(
+                    namespace=namespace, name=name, tag="default", admin=[namespace]
+                )
+                .results[0]
+                .pop
+            )
+            assert pop is True
+
+    @pytest.mark.parametrize(
+        "namespace, name",
+        [
             ["namespace1", "basic"],
         ],
     )

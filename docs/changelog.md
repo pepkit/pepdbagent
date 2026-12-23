@@ -8,6 +8,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Project history now records changes made one sample at a time through the API, and projects that are overwritten. Before this, an older version could show the newer content, or fail to open at all
 - Projects with more than 2000 samples now get history too. A single save that changes more than 2000 samples is still not recorded, but it now clears the project's older history instead of leaving it wrong
 - Deleting one history entry no longer makes every older entry wrong; its changes are folded into the entry before it
+- Overwriting a POP no longer turns it into a plain PEP
+- Project listings now break ties on the project id, so a project can no longer appear on two pages of results, or on none
 
 ## [0.13.1] -- 2026-12-22
 - Fixed samples disappearing from a project, and results being lost, when several jobs wrote to the project at once ([pephubclient #52](https://github.com/pepkit/pephubclient/issues/52)). This covers single samples and whole-table saves. Saving a table still replaces anything written since that table was loaded
