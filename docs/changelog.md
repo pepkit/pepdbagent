@@ -3,7 +3,7 @@
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format.
 
 
-## [0.13.1] -- unreleased
+## [0.13.1] -- 2026-12-22
 - Fixed samples disappearing from a project, and results being lost, when several jobs wrote to the project at once ([pephubclient #52](https://github.com/pepkit/pephubclient/issues/52)). This covers single samples and whole-table saves. Saving a table still replaces anything written since that table was loaded
 - Fixed 15 or more simultaneous sample adds stalling every other request
 - Overwriting a project no longer blanks its sample names
