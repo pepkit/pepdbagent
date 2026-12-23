@@ -103,7 +103,8 @@ class PEPDatabaseUser:
                 )
 
                 session.add(new_favorites_raw)
-                project_mapping.number_of_stars += 1
+                # Added in SQL, so simultaneous stars are all counted
+                project_mapping.number_of_stars = Projects.number_of_stars + 1
                 session.commit()
         except IntegrityError:
             raise ProjectAlreadyInFavorites()
@@ -146,14 +147,12 @@ class PEPDatabaseUser:
                     Stars.project_id == project_mapping.id,
                 )
             )
-            project_mapping.number_of_stars -= 1
-            result = session.execute(delete_statement)
+            if session.execute(delete_statement).rowcount == 0:
+                raise ProjectNotInFavorites(
+                    f"Project {project_namespace}/{project_name}:{project_tag} is not in favorites for user {namespace}"
+                )
+            project_mapping.number_of_stars = Projects.number_of_stars - 1
             session.commit()
-            row_count = result.rowcount
-        if row_count == 0:
-            raise ProjectNotInFavorites(
-                f"Project {project_namespace}/{project_name}:{project_tag} is not in favorites for user {namespace}"
-            )
         return None
 
     def get_favorites(self, namespace: str) -> AnnotationList:

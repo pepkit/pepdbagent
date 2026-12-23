@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 
 from pepdbagent.exceptions import ProjectAlreadyInFavorites, ProjectNotInFavorites
@@ -204,3 +206,27 @@ class TestUser:
             assert not agent.user.exists(test_user)
             results = agent.namespace.get(query=test_user)
             assert len(results.results) == 0
+
+    def test_star_count_matches_the_stars(self):
+        project = ("namespace1", "amendments1", "default")
+        with PEPDBAgentContextManager(add_data=True) as agent:
+
+            def count():
+                return agent.annotation.get(*project).results[0].stars_number
+
+            with pytest.raises(ProjectNotInFavorites):
+                agent.user.remove_project_from_favorites("namespace2", *project)
+            assert count() == 0
+
+            with ThreadPoolExecutor(8) as pool:
+                list(
+                    pool.map(
+                        lambda i: agent.user.add_project_to_favorites(
+                            f"user{i}", *project
+                        ),
+                        range(16),
+                    )
+                )
+            assert count() == 16
+            agent.user.remove_project_from_favorites("user1", *project)
+            assert count() == 15

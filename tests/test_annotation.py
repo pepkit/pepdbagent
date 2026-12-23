@@ -325,3 +325,18 @@ class TestAnnotation:
                 search_str=query,
             )
             assert len(result) == found_number
+
+    @pytest.mark.parametrize("order_desc", [True, False])
+    def test_listing_a_fork_keeps_the_parents_schema(self, order_desc):
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            agent.project.fork(
+                original_namespace="namespace1",
+                original_name="amendments1",
+                original_tag="default",
+                fork_namespace="other",
+                fork_name="amendments1",
+                fork_tag="default",
+            )
+            result = agent.annotation.get(query="amendments1", order_desc=order_desc)
+            assert len(result.results) == 2
+            assert all(project.pep_schema for project in result.results)

@@ -6,17 +6,21 @@ import os
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import (
+    DDL,
     TIMESTAMP,
     BigInteger,
     Enum,
     FetchedValue,
     ForeignKey,
+    Index,
     Result,
     Select,
     String,
     UniqueConstraint,
+    and_,
     event,
     select,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSON
 from sqlalchemy.engine import URL, Engine, create_engine
@@ -136,7 +140,97 @@ class Projects(Base):
         back_populates="project_mapping", cascade="all, delete-orphan"
     )
 
-    __table_args__ = (UniqueConstraint("namespace", "name", "tag"),)
+    __table_args__ = (
+        UniqueConstraint("namespace", "name", "tag"),
+        # Trigram indexes for ILIKE '%str%' search. The search condition ORs
+        # name, tag and description, so all three must be indexed — postgres
+        # falls back to a seq scan if any branch of the OR is unindexed.
+        Index(
+            "trgm_index_name",
+            "name",
+            postgresql_using="gin",
+            postgresql_ops={"name": "gin_trgm_ops"},
+        ),
+        Index(
+            "trgm_index_tag",
+            "tag",
+            postgresql_using="gin",
+            postgresql_ops={"tag": "gin_trgm_ops"},
+        ),
+        Index(
+            "trgm_index_description",
+            "description",
+            postgresql_using="gin",
+            postgresql_ops={"description": "gin_trgm_ops"},
+        ),
+        # B-tree indexes for the ORDER BY options of annotation search.
+        Index("ix_projects_name", "name"),
+        Index("ix_projects_last_update_date", "last_update_date"),
+        Index("ix_projects_submission_date", "submission_date"),
+        Index("ix_projects_number_of_stars", "number_of_stars"),
+        # Composite for namespace project listings
+        # (WHERE namespace = ? ORDER BY last_update_date DESC LIMIT n): a bounded
+        # index range scan instead of walking the global last_update_date index
+        # and filtering by namespace (the plan flip that scans most of the table
+        # for a namespace whose rows are not near the date tip), and no full sort.
+        Index("ix_projects_namespace_update_date", "namespace", "last_update_date"),
+        # Covering partial index for namespace aggregation
+        # (SELECT namespace, count(name), sum(number_of_samples) GROUP BY namespace):
+        # an index-only scan (~25 MB) instead of a ~250 MB heap seq scan. Covers
+        # only the public rows aggregated and INCLUDEs the summed/counted columns.
+        # (Needs a fresh visibility map — run VACUUM ANALYZE projects afterward.)
+        Index(
+            "ix_projects_ns_agg",
+            "namespace",
+            postgresql_include=["number_of_samples", "name"],
+            postgresql_where=text("private IS FALSE"),
+        ),
+        # Trigram GIN on namespace for namespace ILIKE '%str%' search.
+        Index(
+            "trgm_index_namespace",
+            "namespace",
+            postgresql_using="gin",
+            postgresql_ops={"namespace": "gin_trgm_ops"},
+        ),
+    )
+
+
+# The trigram (gin_trgm_ops) indexes above need pg_trgm. Create it only along with the
+# table: an existing database may have a user who isn't allowed to.
+event.listen(
+    Projects.__table__,
+    "before_create",
+    DDL("CREATE EXTENSION IF NOT EXISTS pg_trgm").execute_if(dialect="postgresql"),
+)
+
+
+def lock_project_statement(namespace: str, name: str, tag: str) -> Select:
+    """Select a project and lock its row until the transaction ends.
+
+    Writers to one project have to take turns. Otherwise two samples added at once
+    get the same parent_guid, which hides one from the project, and two updates of
+    one sample each overwrite the other. Read samples only after taking the lock, and
+    don't open another session while holding it.
+
+    Args:
+        namespace: Namespace of the project.
+        name: Name of the project.
+        tag: Tag of the project.
+
+    Returns:
+        Statement that selects and locks the project.
+    """
+    return (
+        select(Projects)
+        .where(
+            and_(
+                Projects.namespace == namespace,
+                Projects.name == name,
+                Projects.tag == tag,
+            )
+        )
+        .with_for_update(key_share=True, of=Projects)
+    )
 
 
 class Samples(Base):
@@ -176,6 +270,11 @@ class Samples(Base):
 
     views: Mapped[list["ViewSampleAssociation"] | None] = relationship(
         back_populates="sample", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        Index("project_id_samp_index", "project_id"),
+        Index("guid_parent_index", "parent_guid"),
     )
 
 

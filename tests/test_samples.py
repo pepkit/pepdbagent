@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+
 import peprs
 import pytest
 
@@ -244,3 +246,26 @@ class TestSamples:
                 prj.get_sample("pig_0h").to_dict()
                 == prj2.get_sample("pig_0h").to_dict()
             )
+
+    def test_simultaneous_writes_keep_everything(self):
+        project = dict(namespace="namespace1", name="amendments1", tag="default")
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            before = len(agent.project.get(**project, raw=True)["samples"])
+
+            def add(i):
+                agent.sample.add(**project, sample_dict={"sample_name": f"new{i}"})
+
+            def update(i):
+                agent.sample.update(
+                    **project, sample_name="pig_0h", update_dict={f"result{i}": i}
+                )
+
+            # More writers than the 15 connections in the pool
+            with ThreadPoolExecutor(20) as pool:
+                list(pool.map(add, range(20)))
+                list(pool.map(update, range(20)))
+
+            samples = agent.project.get(**project, raw=True)["samples"]
+            assert len(samples) == before + 20
+            updated = agent.sample.get(**project, sample_name="pig_0h")
+            assert {f"result{i}" for i in range(20)} <= updated.keys()
