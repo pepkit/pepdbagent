@@ -307,3 +307,27 @@ class TestProjectHistory:
             )
 
             assert prj_org == restored_project
+
+    @pytest.mark.parametrize("n_deleted, edited", [(1, 0), (2, None), (2, 0)])
+    def test_older_version_survives_edit_plus_delete(self, n_deleted, edited):
+        """The older version keeps every row, in order, and restoring it brings them back."""
+        target = {"namespace": "namespace1", "name": "amendments1", "tag": "default"}
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            before = agent.project.get(**target, with_id=True)["samples"]
+
+            prj = agent.project.get(**target, with_id=True)
+            del prj["samples"][:n_deleted]
+            if edited is not None:
+                prj["samples"][edited]["protocol"] = "changed"
+            agent.project.update(
+                **target, update_dict={"project": peprs.Project.from_dict(prj)}
+            )
+
+            history_id = agent.project.get_history(**target).history[0].change_id
+            old = agent.project.get_project_from_history(
+                **target, history_id=history_id, raw=True, with_id=True
+            )
+            assert old["samples"] == before
+
+            agent.project.restore(**target, history_id=history_id)
+            assert agent.project.get(**target, with_id=True)["samples"] == before

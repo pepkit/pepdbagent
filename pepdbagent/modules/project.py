@@ -870,7 +870,7 @@ class PEPDatabaseProject:
                     if history_sa_model:
                         current_history = HistorySamples(
                             guid=old_samples_mapping[current_id].guid,
-                            parent_guid=old_samples_mapping[current_id].parent_guid,
+                            parent_guid=old_child_parent_id[current_id],
                             sample_json=old_samples_mapping[current_id].sample,
                             change_type=UpdateTypes.UPDATE,
                         )
@@ -880,19 +880,17 @@ class PEPDatabaseProject:
                         sample_name_key
                     ]
 
-                # !bug workaround: if project was deleted and sometimes old_samples_mapping[current_id].parent_guid
-                # and it can cause an error in history. For this we have `old_child_parent_id` dict
-                if old_samples_mapping[current_id].parent_guid != parent_id:
-                    if history_sa_model:
-                        if current_history:
-                            current_history.parent_guid = parent_id
-                        else:
-                            current_history = HistorySamples(
-                                guid=old_samples_mapping[current_id].guid,
-                                parent_guid=old_child_parent_id[current_id],
-                                sample_json=old_samples_mapping[current_id].sample,
-                                change_type=UpdateTypes.UPDATE,
-                            )
+                # Compare with `old_child_parent_id`, not with the mapping: deleting the parent
+                # blanks the mapping's parent_guid, and the move would be left out of history.
+                # History needs the old parent, since it is used to go back.
+                if old_child_parent_id[current_id] != parent_id:
+                    if history_sa_model and not current_history:
+                        current_history = HistorySamples(
+                            guid=old_samples_mapping[current_id].guid,
+                            parent_guid=old_child_parent_id[current_id],
+                            sample_json=old_samples_mapping[current_id].sample,
+                            change_type=UpdateTypes.UPDATE,
+                        )
                     old_samples_mapping[current_id].parent_mapping = parent_mapping
 
                 if history_sa_model and current_history:
@@ -1433,7 +1431,10 @@ class PEPDatabaseProject:
 
             elif sample_change.change_type == UpdateTypes.DELETE:
                 sample_dict[sample_id] = {
-                    "sample": sample_change.sample_json,
+                    "sample": {
+                        **sample_change.sample_json,
+                        PEPHUB_SAMPLE_ID_KEY: sample_id,
+                    },
                     "guid": sample_id,
                     "parent_guid": sample_change.parent_guid,
                 }
