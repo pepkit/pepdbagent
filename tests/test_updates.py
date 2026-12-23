@@ -1,7 +1,12 @@
+from concurrent.futures import ThreadPoolExecutor
+
 import peprs
 import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from pepdbagent.const import PEPHUB_SAMPLE_ID_KEY
+from pepdbagent.db_utils import HistoryProjects, Projects
 from pepdbagent.exceptions import (
     ProjectDuplicatedSampleGUIDsError,
     SampleTableUpdateError,
@@ -666,3 +671,66 @@ class TestUpdateProjectWithId:
                     tag="default",
                     update_dict={"project": peprs.Project.from_dict(new_prj)},
                 )
+
+    def test_history_keeps_the_config_from_before_the_update(self):
+        project = dict(namespace="namespace1", name="amendments1", tag="default")
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            prj = agent.project.get(**project, raw=True, with_id=True)
+            old_description = prj["config"].get("description")
+            prj["samples"][0]["protocol"] = "changed"
+
+            agent.project.update(
+                **project,
+                update_dict={
+                    "config": prj["config"],
+                    "samples": prj["samples"],
+                    "description": "new description",
+                },
+            )
+
+            assert agent.project.get_config(**project)["description"] == (
+                "new description"
+            )
+            with Session(agent.pep_db_engine.engine) as session:
+                history = session.scalars(select(HistoryProjects)).one()
+                assert history.project_yaml.get("description") == old_description
+
+    def test_table_saves_during_other_writes_keep_the_sample_chain(self):
+        project = dict(namespace="namespace1", name="amendments1", tag="default")
+        with PEPDBAgentContextManager(add_data=True) as agent:
+
+            def save_table(i):
+                prj = agent.project.get(**project, raw=True, with_id=True)
+                del prj["samples"][-1]
+                for j in range(3):
+                    prj["samples"].append(
+                        {"sample_name": f"row{i}_{j}", PEPHUB_SAMPLE_ID_KEY: None}
+                    )
+                agent.project.update(
+                    **project,
+                    update_dict={"config": prj["config"], "samples": prj["samples"]},
+                )
+
+            def add(i):
+                agent.sample.add(**project, sample_dict={"sample_name": f"new{i}"})
+
+            with ThreadPoolExecutor(8) as pool:
+                jobs = [
+                    pool.submit(save_table if i % 3 == 0 else add, i) for i in range(18)
+                ]
+                for job in jobs:
+                    job.result()
+
+            # A save may drop samples added after its table was read, but every
+            # stored sample has to be listed and counted
+            with Session(agent.pep_db_engine.engine) as session:
+                prj = session.scalar(
+                    select(Projects).where(
+                        Projects.namespace == "namespace1",
+                        Projects.name == "amendments1",
+                    )
+                )
+                stored = len(prj.samples_mapping)
+                counted = prj.number_of_samples
+            listed = len(agent.project.get(**project, raw=True)["samples"])
+            assert stored == listed == counted

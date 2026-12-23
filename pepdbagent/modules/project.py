@@ -1,3 +1,4 @@
+import copy
 import datetime
 import logging
 
@@ -35,6 +36,7 @@ from pepdbagent.db_utils import (
     Subsamples,
     UpdateTypes,
     User,
+    lock_project_statement,
 )
 from pepdbagent.exceptions import (
     HistoryNotFoundError,
@@ -525,45 +527,49 @@ class PEPDatabaseProject:
         namespace = namespace.lower()
         if self.exists(namespace=namespace, name=proj_name, tag=tag):
             _LOGGER.info(f"Updating {proj_name} project...")
-            statement = self._create_select_statement(proj_name, namespace, tag)
+            statement = lock_project_statement(namespace, proj_name, tag)
 
             with Session(self._sa_engine) as session:
                 found_prj = session.scalar(statement)
 
-                if found_prj:
-                    _LOGGER.debug(
-                        f"Project has been found: {found_prj.namespace}, {found_prj.name}"
+                if not found_prj:
+                    raise ProjectNotFoundError(
+                        "Project does not exist! No project will be updated!"
                     )
 
-                    found_prj.digest = project_digest
-                    found_prj.number_of_samples = number_of_samples
-                    found_prj.private = private
-                    # found_prj.pep_schema = pep_schema
-                    found_prj.schema_id = pep_schema
-                    found_prj.config = project_dict[CONFIG_KEY]
-                    found_prj.description = description
-                    found_prj.last_update_date = datetime.datetime.now(
-                        datetime.timezone.utc
-                    )
-                    found_prj.pop = pop
+                _LOGGER.debug(
+                    f"Project has been found: {found_prj.namespace}, {found_prj.name}"
+                )
 
-                    # Deleting old samples and subsamples
-                    if found_prj.samples_mapping:
-                        for sample in found_prj.samples_mapping:
-                            _LOGGER.debug(f"deleting samples: {str(sample)}")
-                            session.delete(sample)
+                found_prj.digest = project_digest
+                found_prj.number_of_samples = number_of_samples
+                found_prj.private = private
+                # found_prj.pep_schema = pep_schema
+                found_prj.schema_id = pep_schema
+                found_prj.config = project_dict[CONFIG_KEY]
+                found_prj.description = description
+                found_prj.last_update_date = datetime.datetime.now(
+                    datetime.timezone.utc
+                )
+                found_prj.pop = pop
 
-                    if found_prj.subsamples_mapping:
-                        for subsample in found_prj.subsamples_mapping:
-                            _LOGGER.debug(f"deleting subsamples: {str(subsample)}")
-                            session.delete(subsample)
+                # Deleting old samples and subsamples
+                if found_prj.samples_mapping:
+                    for sample in found_prj.samples_mapping:
+                        _LOGGER.debug(f"deleting samples: {str(sample)}")
+                        session.delete(sample)
+
+                if found_prj.subsamples_mapping:
+                    for subsample in found_prj.subsamples_mapping:
+                        _LOGGER.debug(f"deleting subsamples: {str(subsample)}")
+                        session.delete(subsample)
 
                 # Adding new samples and subsamples
                 self._add_samples_to_project(
                     found_prj,
                     project_dict[SAMPLE_RAW_DICT_KEY],
                     sample_table_index=project_dict[CONFIG_KEY].get(
-                        SAMPLE_TABLE_INDEX_KEY
+                        SAMPLE_TABLE_INDEX_KEY, SAMPLE_NAME_ATTR
                     ),
                 )
 
@@ -623,7 +629,7 @@ class PEPDatabaseProject:
 
             update_values = self.__create_update_dict(update_values)
 
-            statement = self._create_select_statement(name, namespace, tag)
+            statement = lock_project_statement(namespace, name, tag)
 
             with Session(self._sa_engine) as session:
                 found_prj: Projects = session.scalar(statement)
@@ -632,6 +638,9 @@ class PEPDatabaseProject:
                     raise ProjectNotFoundError(
                         f"Pep {namespace}/{name}:{tag} was not found. No items will be updated!"
                     )
+
+                # For the history. The loop below changes the config in place
+                old_config = copy.deepcopy(found_prj.config)
 
                 self._convert_update_schema_id(session, update_values)
 
@@ -672,11 +681,12 @@ class PEPDatabaseProject:
                         new_history = HistoryProjects(
                             project_id=found_prj.id,
                             user=user or namespace,
-                            project_yaml=self.get_config(namespace, name, tag),
+                            project_yaml=old_config,
                         )
                         session.add(new_history)
 
                     self._update_samples(
+                        session,
                         project_id=found_prj.id,
                         samples_list=update_dict["samples"],
                         sample_name_key=update_dict["config"].get(
@@ -755,8 +765,9 @@ class PEPDatabaseProject:
             update_values["schema_id"] = schema_mapping.id
             del update_values["pep_schema"]
 
+    @staticmethod
     def _update_samples(
-        self,
+        session: Session,
         project_id: int,
         samples_list: list[dict[str, str]],
         sample_name_key: str = "sample_name",
@@ -768,6 +779,7 @@ class PEPDatabaseProject:
         deletes, and order changes.
 
         Args:
+            session: The caller's session, holding the project lock. The caller commits.
             project_id: Project id in the database.
             samples_list: New list of sample dicts (must include pephub_sample_id).
             sample_name_key: Sample table index key.
@@ -777,121 +789,117 @@ class PEPDatabaseProject:
             ProjectDuplicatedSampleGUIDsError: If any pephub_sample_id is duplicated.
         """
 
-        with Session(self._sa_engine) as session:
-            old_samples = session.scalars(
-                select(Samples).where(Samples.project_id == project_id)
+        old_samples = session.scalars(
+            select(Samples).where(Samples.project_id == project_id)
+        )
+
+        old_samples_mapping: dict = {sample.guid: sample for sample in old_samples}
+
+        # old_child_parent_id needed because of the parent_guid is sometimes set to none in sqlalchemy mapping :( bug
+        old_child_parent_id: dict[str, str] = {
+            child: mapping.parent_guid for child, mapping in old_samples_mapping.items()
+        }
+
+        old_samples_ids_set: set = set(old_samples_mapping.keys())
+        new_samples_ids_list: list = [
+            new_sample[PEPHUB_SAMPLE_ID_KEY]
+            for new_sample in samples_list
+            if new_sample[PEPHUB_SAMPLE_ID_KEY] != ""
+            and new_sample[PEPHUB_SAMPLE_ID_KEY] is not None
+        ]
+        new_samples_ids_set: set = set(new_samples_ids_list)
+        new_samples_dict: dict = {
+            new_sample[PEPHUB_SAMPLE_ID_KEY] or generate_guid(): new_sample
+            for new_sample in samples_list
+        }
+
+        if len(new_samples_ids_list) != len(new_samples_ids_set):
+            raise ProjectDuplicatedSampleGUIDsError(
+                f"Samples have to have unique pephub_sample_id: '{PEPHUB_SAMPLE_ID_KEY}'."
+                f"If ids are duplicated, overwrite the project."
             )
 
-            old_samples_mapping: dict = {sample.guid: sample for sample in old_samples}
+        # Check if something was deleted:
+        deleted_ids = old_samples_ids_set - new_samples_ids_set
 
-            # old_child_parent_id needed because of the parent_guid is sometimes set to none in sqlalchemy mapping :( bug
-            old_child_parent_id: dict[str, str] = {
-                child: mapping.parent_guid
-                for child, mapping in old_samples_mapping.items()
-            }
+        del new_samples_ids_list, new_samples_ids_set
 
-            old_samples_ids_set: set = set(old_samples_mapping.keys())
-            new_samples_ids_list: list = [
-                new_sample[PEPHUB_SAMPLE_ID_KEY]
-                for new_sample in samples_list
-                if new_sample[PEPHUB_SAMPLE_ID_KEY] != ""
-                and new_sample[PEPHUB_SAMPLE_ID_KEY] is not None
-            ]
-            new_samples_ids_set: set = set(new_samples_ids_list)
-            new_samples_dict: dict = {
-                new_sample[PEPHUB_SAMPLE_ID_KEY] or generate_guid(): new_sample
-                for new_sample in samples_list
-            }
-
-            if len(new_samples_ids_list) != len(new_samples_ids_set):
-                raise ProjectDuplicatedSampleGUIDsError(
-                    f"Samples have to have unique pephub_sample_id: '{PEPHUB_SAMPLE_ID_KEY}'."
-                    f"If ids are duplicated, overwrite the project."
+        for remove_id in deleted_ids:
+            if history_sa_model:
+                history_sa_model.sample_changes_mapping.append(
+                    HistorySamples(
+                        guid=old_samples_mapping[remove_id].guid,
+                        parent_guid=old_child_parent_id[remove_id],
+                        sample_json=old_samples_mapping[remove_id].sample,
+                        change_type=UpdateTypes.DELETE,
+                    )
                 )
+            session.delete(old_samples_mapping[remove_id])
 
-            # Check if something was deleted:
-            deleted_ids = old_samples_ids_set - new_samples_ids_set
+        parent_id = None
+        parent_mapping = None
 
-            del new_samples_ids_list, new_samples_ids_set
+        # Main loop to update samples
+        for current_id, sample_value in new_samples_dict.items():
+            new_sample = None
+            del sample_value[PEPHUB_SAMPLE_ID_KEY]
 
-            for remove_id in deleted_ids:
+            if current_id not in old_samples_ids_set:
+                new_sample = Samples(
+                    sample=sample_value,
+                    guid=current_id,
+                    sample_name=sample_value[sample_name_key],
+                    project_id=project_id,
+                    parent_mapping=parent_mapping,
+                )
+                session.add(new_sample)
+
                 if history_sa_model:
                     history_sa_model.sample_changes_mapping.append(
                         HistorySamples(
-                            guid=old_samples_mapping[remove_id].guid,
-                            parent_guid=old_child_parent_id[remove_id],
-                            sample_json=old_samples_mapping[remove_id].sample,
-                            change_type=UpdateTypes.DELETE,
+                            guid=new_sample.guid,
+                            parent_guid=new_sample.parent_guid,
+                            sample_json=new_sample.sample,
+                            change_type=UpdateTypes.INSERT,
                         )
                     )
-                session.delete(old_samples_mapping[remove_id])
 
-            parent_id = None
-            parent_mapping = None
-
-            # Main loop to update samples
-            for current_id, sample_value in new_samples_dict.items():
-                new_sample = None
-                del sample_value[PEPHUB_SAMPLE_ID_KEY]
-
-                if current_id not in old_samples_ids_set:
-                    new_sample = Samples(
-                        sample=sample_value,
-                        guid=current_id,
-                        sample_name=sample_value[sample_name_key],
-                        project_id=project_id,
-                        parent_mapping=parent_mapping,
-                    )
-                    session.add(new_sample)
-
+            else:
+                current_history = None
+                if old_samples_mapping[current_id].sample != sample_value:
                     if history_sa_model:
-                        history_sa_model.sample_changes_mapping.append(
-                            HistorySamples(
-                                guid=new_sample.guid,
-                                parent_guid=new_sample.parent_guid,
-                                sample_json=new_sample.sample,
-                                change_type=UpdateTypes.INSERT,
-                            )
+                        current_history = HistorySamples(
+                            guid=old_samples_mapping[current_id].guid,
+                            parent_guid=old_samples_mapping[current_id].parent_guid,
+                            sample_json=old_samples_mapping[current_id].sample,
+                            change_type=UpdateTypes.UPDATE,
                         )
 
-                else:
-                    current_history = None
-                    if old_samples_mapping[current_id].sample != sample_value:
-                        if history_sa_model:
+                    old_samples_mapping[current_id].sample = sample_value
+                    old_samples_mapping[current_id].sample_name = sample_value[
+                        sample_name_key
+                    ]
+
+                # !bug workaround: if project was deleted and sometimes old_samples_mapping[current_id].parent_guid
+                # and it can cause an error in history. For this we have `old_child_parent_id` dict
+                if old_samples_mapping[current_id].parent_guid != parent_id:
+                    if history_sa_model:
+                        if current_history:
+                            current_history.parent_guid = parent_id
+                        else:
                             current_history = HistorySamples(
                                 guid=old_samples_mapping[current_id].guid,
-                                parent_guid=old_samples_mapping[current_id].parent_guid,
+                                parent_guid=old_child_parent_id[current_id],
                                 sample_json=old_samples_mapping[current_id].sample,
                                 change_type=UpdateTypes.UPDATE,
                             )
+                    old_samples_mapping[current_id].parent_mapping = parent_mapping
 
-                        old_samples_mapping[current_id].sample = sample_value
-                        old_samples_mapping[current_id].sample_name = sample_value[
-                            sample_name_key
-                        ]
+                if history_sa_model and current_history:
+                    history_sa_model.sample_changes_mapping.append(current_history)
 
-                    # !bug workaround: if project was deleted and sometimes old_samples_mapping[current_id].parent_guid
-                    # and it can cause an error in history. For this we have `old_child_parent_id` dict
-                    if old_samples_mapping[current_id].parent_guid != parent_id:
-                        if history_sa_model:
-                            if current_history:
-                                current_history.parent_guid = parent_id
-                            else:
-                                current_history = HistorySamples(
-                                    guid=old_samples_mapping[current_id].guid,
-                                    parent_guid=old_child_parent_id[current_id],
-                                    sample_json=old_samples_mapping[current_id].sample,
-                                    change_type=UpdateTypes.UPDATE,
-                                )
-                        old_samples_mapping[current_id].parent_mapping = parent_mapping
-
-                    if history_sa_model and current_history:
-                        history_sa_model.sample_changes_mapping.append(current_history)
-
-                parent_id = current_id
-                parent_mapping = new_sample or old_samples_mapping[current_id]
-
-            session.commit()
+            parent_id = current_id
+            parent_mapping = new_sample or old_samples_mapping[current_id]
 
     @staticmethod
     def __create_update_dict(update_values: UpdateItems) -> dict:
@@ -1097,6 +1105,13 @@ class PEPDatabaseProject:
         Raises:
             ProjectNotFoundError: If the source project does not exist.
         """
+
+        # create() lowercases these, and the fork is looked up again below
+        original_namespace = original_namespace.lower()
+        original_name = original_name.lower()
+        fork_namespace = fork_namespace.lower()
+        fork_name = (fork_name or original_name).lower()
+        fork_tag = fork_tag or original_tag
 
         self.create(
             project=self.get(

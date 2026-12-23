@@ -260,11 +260,12 @@ class TestSamples:
                     **project, sample_name="pig_0h", update_dict={f"result{i}": i}
                 )
 
-            with ThreadPoolExecutor(8) as pool:
-                list(pool.map(add, range(16)))
-                list(pool.map(update, range(16)))
+            # More writers than the 15 connections in the pool
+            with ThreadPoolExecutor(20) as pool:
+                list(pool.map(add, range(20)))
+                list(pool.map(update, range(20)))
 
             samples = agent.project.get(**project, raw=True)["samples"]
-            assert len(samples) == before + 16
+            assert len(samples) == before + 20
             updated = agent.sample.get(**project, sample_name="pig_0h")
-            assert {f"result{i}" for i in range(16)} <= updated.keys()
+            assert {f"result{i}" for i in range(20)} <= updated.keys()

@@ -195,6 +195,9 @@ class TestProject:
             assert (
                 agent.project.get(namespace=namespace, name=name, raw=False) == new_prj
             )
+            sample_name = new_prj.samples[0].to_dict()["sample_name"]
+            sample = agent.sample.get(namespace, name, sample_name)
+            assert sample["sample_name"] == sample_name
 
     @pytest.mark.parametrize(
         "namespace, name",
@@ -243,6 +246,16 @@ class TestProject:
                 namespace="new_namespace", name="new_name", tag="new_tag"
             )
             assert result.results[0].forked_from == f"{namespace}/{name}:default"
+
+    def test_fork_with_capitals_and_defaults(self):
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            original = ("namespace1", "amendments1", "default")
+            agent.project.fork(*original, fork_namespace="Other", fork_name="MyFork")
+            agent.project.fork(*original, fork_namespace="third")
+
+            for namespace, name in [("other", "myfork"), ("third", "amendments1")]:
+                fork = agent.annotation.get(namespace, name, "default").results[0]
+                assert fork.forked_from == "namespace1/amendments1:default"
 
     @pytest.mark.parametrize(
         "namespace, name",

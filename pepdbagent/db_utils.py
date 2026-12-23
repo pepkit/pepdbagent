@@ -6,6 +6,7 @@ import os
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import (
+    DDL,
     TIMESTAMP,
     BigInteger,
     Enum,
@@ -16,6 +17,7 @@ from sqlalchemy import (
     Select,
     String,
     UniqueConstraint,
+    and_,
     event,
     select,
     text,
@@ -190,6 +192,44 @@ class Projects(Base):
             postgresql_using="gin",
             postgresql_ops={"namespace": "gin_trgm_ops"},
         ),
+    )
+
+
+# The trigram (gin_trgm_ops) indexes above need pg_trgm. Create it only along with the
+# table: an existing database may have a user who isn't allowed to.
+event.listen(
+    Projects.__table__,
+    "before_create",
+    DDL("CREATE EXTENSION IF NOT EXISTS pg_trgm").execute_if(dialect="postgresql"),
+)
+
+
+def lock_project_statement(namespace: str, name: str, tag: str) -> Select:
+    """Select a project and lock its row until the transaction ends.
+
+    Writers to one project have to take turns. Otherwise two samples added at once
+    get the same parent_guid, which hides one from the project, and two updates of
+    one sample each overwrite the other. Read samples only after taking the lock, and
+    don't open another session while holding it.
+
+    Args:
+        namespace: Namespace of the project.
+        name: Name of the project.
+        tag: Tag of the project.
+
+    Returns:
+        Statement that selects and locks the project.
+    """
+    return (
+        select(Projects)
+        .where(
+            and_(
+                Projects.namespace == namespace,
+                Projects.name == name,
+                Projects.tag == tag,
+            )
+        )
+        .with_for_update(key_share=True, of=Projects)
     )
 
 
@@ -547,9 +587,6 @@ class BaseEngine:
         """
         if not engine:
             engine = self._engine
-        # Required by the trigram (gin_trgm_ops) search indexes on projects.
-        with engine.begin() as conn:
-            conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
         Base.metadata.create_all(engine)
         return None
 

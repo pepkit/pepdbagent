@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Literal
 
 from sqlalchemy import and_, func, or_, select
-from sqlalchemy.orm import Session, joinedload, load_only, noload
+from sqlalchemy.orm import Session, joinedload, lazyload, load_only, noload
 from sqlalchemy.sql.selectable import Select
 
 from pepdbagent.const import (
@@ -417,7 +417,8 @@ class PEPDatabaseAnnotation:
             ),
             joinedload(Projects.forked_from_mapping).options(
                 load_only(Projects.namespace, Projects.name, Projects.tag),
-                noload(Projects.schema_mapping),
+                # Not noload: that would store None on a parent that is also listed
+                lazyload(Projects.schema_mapping),
             ),
         )
 

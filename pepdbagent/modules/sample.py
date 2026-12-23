@@ -2,12 +2,17 @@ import datetime
 import logging
 
 import peprs
-from sqlalchemy import Select, and_, select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
 from pepdbagent.const import DEFAULT_TAG, PKG_NAME, SAMPLE_TABLE_INDEX_KEY
-from pepdbagent.db_utils import BaseEngine, Projects, Samples
+from pepdbagent.db_utils import (
+    BaseEngine,
+    Projects,
+    Samples,
+    lock_project_statement,
+)
 from pepdbagent.exceptions import SampleAlreadyExistsError, SampleNotFoundError
 from pepdbagent.utils import generate_guid, order_samples
 
@@ -131,7 +136,7 @@ class PEPDatabaseSample:
                 Samples.sample_name == sample_name,
             )
         )
-        project_statement = self._lock_project_statement(namespace, name, tag)
+        project_statement = lock_project_statement(namespace, name, tag)
         with Session(self._sa_engine) as session:
             project_mapping = session.scalar(project_statement)
             sample_mapping = session.scalar(statement)
@@ -187,7 +192,7 @@ class PEPDatabaseSample:
         """
 
         with Session(self._sa_engine) as session:
-            project_statement = self._lock_project_statement(namespace, name, tag)
+            project_statement = lock_project_statement(namespace, name, tag)
             # project mapping is needed to update number of samples, last_update_date and get sample_index_key
             project_mapping = session.scalar(project_statement)
             try:
@@ -216,7 +221,7 @@ class PEPDatabaseSample:
                     project_id=project_mapping.id,
                     sample_name=sample_name,
                     guid=generate_guid(),
-                    parent_guid=self._get_last_sample_guid(project_mapping.id),
+                    parent_guid=self._get_last_sample_guid(session, project_mapping.id),
                 )
                 project_mapping.number_of_samples += 1
                 project_mapping.last_update_date = datetime.datetime.now(
@@ -238,56 +243,30 @@ class PEPDatabaseSample:
         )
 
     @staticmethod
-    def _lock_project_statement(namespace: str, name: str, tag: str) -> Select:
-        """Select a project and lock its row until the transaction ends.
-
-        Writers to one project have to take turns. Otherwise two samples added at once
-        get the same parent_guid, which hides one from the project, and two updates of
-        one sample each overwrite the other. Read samples only after taking the lock.
-
-        Args:
-            namespace: Namespace of the project.
-            name: Name of the project.
-            tag: Tag of the project.
-
-        Returns:
-            Statement that selects and locks the project.
-        """
-        return (
-            select(Projects)
-            .where(
-                and_(
-                    Projects.namespace == namespace,
-                    Projects.name == name,
-                    Projects.tag == tag,
-                )
-            )
-            .with_for_update(key_share=True, of=Projects)
-        )
-
-    def _get_last_sample_guid(self, project_id: int) -> str:
+    def _get_last_sample_guid(session: Session, project_id: int) -> str:
         """Get the guid of the last sample in the project chain.
 
         Args:
+            session: The caller's open session. Opening another while holding the
+                project lock can use up the connection pool and stall every request.
             project_id: Database id of the project.
 
         Returns:
             GUID of the last sample.
         """
-        statement = select(Samples).where(Samples.project_id == project_id)
-        with Session(self._sa_engine) as session:
-            samples_results = session.scalars(statement)
-
-            result_dict = {}
-            for sample in samples_results:
-                sample_dict = sample.sample
-
-                result_dict[sample.guid] = {
-                    "sample": sample_dict,
+        samples = session.scalars(
+            select(Samples).where(Samples.project_id == project_id)
+        )
+        return order_samples(
+            {
+                sample.guid: {
+                    "sample": sample.sample,
                     "guid": sample.guid,
                     "parent_guid": sample.parent_guid,
                 }
-            return order_samples(result_dict)[-1]["guid"]
+                for sample in samples
+            }
+        )[-1]["guid"]
 
     def delete(
         self,
@@ -322,7 +301,7 @@ class PEPDatabaseSample:
                 Samples.sample_name == sample_name,
             )
         )
-        project_statement = self._lock_project_statement(namespace, name, tag)
+        project_statement = lock_project_statement(namespace, name, tag)
         with Session(self._sa_engine) as session:
             project_mapping = session.scalar(project_statement)
             sample_mapping = session.scalar(statement)
