@@ -541,6 +541,17 @@ class PEPDatabaseProject:
                     f"Project has been found: {found_prj.namespace}, {found_prj.name}"
                 )
 
+                old_config = copy.deepcopy(found_prj.config)
+                old_samples = [
+                    HistorySamples(
+                        guid=sample.guid,
+                        parent_guid=sample.parent_guid,
+                        sample_json=sample.sample,
+                        change_type=UpdateTypes.DELETE,
+                    )
+                    for sample in found_prj.samples_mapping
+                ]
+
                 found_prj.digest = project_digest
                 found_prj.number_of_samples = number_of_samples
                 found_prj.private = private
@@ -565,7 +576,7 @@ class PEPDatabaseProject:
                         session.delete(subsample)
 
                 # Adding new samples and subsamples
-                self._add_samples_to_project(
+                new_samples = self._add_samples_to_project(
                     found_prj,
                     project_dict[SAMPLE_RAW_DICT_KEY],
                     sample_table_index=project_dict[CONFIG_KEY].get(
@@ -576,6 +587,34 @@ class PEPDatabaseProject:
                 if project_dict.get(SUBSAMPLE_RAW_DICT_KEY):
                     self._add_subsamples_to_project(
                         found_prj, project_dict[SUBSAMPLE_RAW_DICT_KEY]
+                    )
+
+                # An overwrite replaces every row, so going back means putting the old rows
+                # back and taking the new ones away. Without this the older history entries
+                # point at rows that no longer exist and the old version cannot be opened.
+                sample_changes = old_samples + [
+                    HistorySamples(
+                        guid=sample.guid,
+                        parent_guid=sample.parent_guid,
+                        sample_json=sample.sample,
+                        change_type=UpdateTypes.INSERT,
+                    )
+                    for sample in new_samples
+                ]
+                if len(sample_changes) > MAX_HISTORY_SAMPLES_NUMBER:
+                    _LOGGER.warning(
+                        f"More than {MAX_HISTORY_SAMPLES_NUMBER} samples changed at once. "
+                        f"This change, and the project's older history, won't be kept."
+                    )
+                    self._delete_all_history(session, found_prj.id)
+                else:
+                    session.add(
+                        HistoryProjects(
+                            project_id=found_prj.id,
+                            user=namespace,
+                            project_yaml=old_config,
+                            sample_changes_mapping=sample_changes,
+                        )
                     )
 
                 session.commit()
@@ -671,19 +710,11 @@ class PEPDatabaseProject:
                             f"pephub_sample_id '{PEPHUB_SAMPLE_ID_KEY}' is missing in samples."
                             f"Please provide it to update samples, or use overwrite method."
                         )
-                    if len(update_dict["samples"]) > MAX_HISTORY_SAMPLES_NUMBER:
-                        _LOGGER.warning(
-                            f"Number of samples in the project exceeds the limit of {MAX_HISTORY_SAMPLES_NUMBER}."
-                            f"Samples won't be updated."
-                        )
-                        new_history = None
-                    else:
-                        new_history = HistoryProjects(
-                            project_id=found_prj.id,
-                            user=user or namespace,
-                            project_yaml=old_config,
-                        )
-                        session.add(new_history)
+                    new_history = HistoryProjects(
+                        project_id=found_prj.id,
+                        user=user or namespace,
+                        project_yaml=old_config,
+                    )
 
                     self._update_samples(
                         session,
@@ -694,6 +725,23 @@ class PEPDatabaseProject:
                         ),
                         history_sa_model=new_history,
                     )
+
+                    # History costs the number of changed rows, not the project size, so the
+                    # limit is counted after the changes are known. A change left out of history
+                    # makes every older entry wrong, since going back replays all later changes,
+                    # so the older entries go too.
+                    if (
+                        len(new_history.sample_changes_mapping)
+                        > MAX_HISTORY_SAMPLES_NUMBER
+                    ):
+                        _LOGGER.warning(
+                            f"More than {MAX_HISTORY_SAMPLES_NUMBER} samples changed at once. "
+                            f"This change, and the project's older history, won't be kept."
+                        )
+                        self._delete_all_history(session, found_prj.id)
+                    else:
+                        session.add(new_history)
+
                     found_prj.number_of_samples = len(update_dict["samples"])
 
                 if "subsamples" in update_dict:
@@ -1013,14 +1061,18 @@ class PEPDatabaseProject:
         projects_sa: Projects,
         samples: list[dict],
         sample_table_index: str = "sample_name",
-    ) -> None:
+    ) -> list[Samples]:
         """Append sample rows to a Projects ORM object.
 
         Args:
             projects_sa: Projects ORM object in an open session.
             samples: List of sample dicts to add.
             sample_table_index: Column name to use as the sample identifier.
+
+        Returns:
+            The sample rows that were added, in order.
         """
+        added_samples = []
         previous_sample_guid = None
         for sample in samples:
             sample = Samples(
@@ -1030,9 +1082,10 @@ class PEPDatabaseProject:
                 guid=generate_guid(),
             )
             projects_sa.samples_mapping.append(sample)
+            added_samples.append(sample)
             previous_sample_guid = sample.guid
 
-        return None
+        return added_samples
 
     @staticmethod
     def _add_subsamples_to_project(
@@ -1476,11 +1529,7 @@ class PEPDatabaseProject:
                 )
 
             if history_id is None:
-                session.execute(
-                    delete(HistoryProjects).where(
-                        HistoryProjects.project_id == project_mapping.id
-                    )
-                )
+                self._delete_all_history(session, project_mapping.id)
                 session.commit()
                 return None
 
@@ -1498,8 +1547,80 @@ class PEPDatabaseProject:
                     f"Did you supply a valid history id?"
                 )
 
+            self._merge_history_into_older(session, project_mapping.id, history_mapping)
+
             session.delete(history_mapping)
             session.commit()
+
+    @staticmethod
+    def _delete_all_history(session: Session, project_id: int) -> None:
+        """Delete every history entry of a project.
+
+        Args:
+            session: The caller's session. The caller commits.
+            project_id: Project id in the database.
+        """
+        session.execute(
+            delete(HistoryProjects).where(HistoryProjects.project_id == project_id)
+        )
+
+    @staticmethod
+    def _merge_history_into_older(
+        session: Session, project_id: int, history_mapping: HistoryProjects
+    ) -> None:
+        """Move a history entry's changes into the entry before it.
+
+        Going back to an entry replays every change made after it, so dropping an entry
+        on its own would leave the entries before it wrong. Its changes are kept by
+        folding them into the next older entry, where the older change of a row wins.
+
+        Args:
+            session: The caller's session. The caller commits.
+            project_id: Project id in the database.
+            history_mapping: The entry that is about to be deleted.
+        """
+        older_history = session.scalar(
+            select(HistoryProjects)
+            .where(
+                and_(
+                    HistoryProjects.project_id == project_id,
+                    HistoryProjects.update_time < history_mapping.update_time,
+                )
+            )
+            .order_by(HistoryProjects.update_time.desc(), HistoryProjects.id.desc())
+            .limit(1)
+        )
+        if not older_history:
+            return None
+
+        older_changes = {
+            change.guid: change for change in older_history.sample_changes_mapping
+        }
+
+        for change in history_mapping.sample_changes_mapping:
+            older_change = older_changes.get(change.guid)
+
+            if older_change is None:
+                older_history.sample_changes_mapping.append(
+                    HistorySamples(
+                        guid=change.guid,
+                        parent_guid=change.parent_guid,
+                        sample_json=change.sample_json,
+                        change_type=change.change_type,
+                    )
+                )
+
+            elif change.change_type == UpdateTypes.DELETE:
+                if older_change.change_type == UpdateTypes.INSERT:
+                    # The row was added and later deleted, so the older version has no
+                    # trace of it, and nothing has to be put back.
+                    older_history.sample_changes_mapping.remove(older_change)
+                else:
+                    # The row is gone from the project, so the older entry has to bring
+                    # it back, with the content the older entry holds.
+                    older_change.change_type = UpdateTypes.DELETE
+
+        return None
 
     def restore(
         self,

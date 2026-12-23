@@ -1,10 +1,41 @@
+import copy
+
 import peprs
 import pytest
 
-from pepdbagent.const import PEPHUB_SAMPLE_ID_KEY
+from pepdbagent.const import MAX_HISTORY_SAMPLES_NUMBER, PEPHUB_SAMPLE_ID_KEY
 from pepdbagent.exceptions import HistoryNotFoundError
 
 from .utils import PEPDBAgentContextManager
+
+TARGET = {"namespace": "namespace1", "name": "amendments1", "tag": "default"}
+NEW_SAMPLE = {
+    "sample_name": "new_sample",
+    "protocol": "new_protocol",
+    PEPHUB_SAMPLE_ID_KEY: None,
+}
+
+
+def _edit(sample: dict, value: str = "changed") -> None:
+    """Change one sample in place."""
+    sample["protocol"] = value
+
+
+def _save_table(agent, change) -> int:
+    """Save the whole sample table with a change applied, and return the history id."""
+    prj = agent.project.get(**TARGET, with_id=True)
+    change(prj["samples"])
+    agent.project.update(
+        **TARGET, update_dict={"project": peprs.Project.from_dict(prj)}
+    )
+    return agent.project.get_history(**TARGET).history[0].change_id
+
+
+def _old_samples(agent, history_id: int) -> list[dict]:
+    """Samples of the project as of a history entry."""
+    return agent.project.get_project_from_history(
+        **TARGET, history_id=history_id, raw=True, with_id=True
+    )["samples"]
 
 
 @pytest.mark.skipif(
@@ -331,3 +362,118 @@ class TestProjectHistory:
 
             agent.project.restore(**target, history_id=history_id)
             assert agent.project.get(**target, with_id=True)["samples"] == before
+
+    @pytest.mark.parametrize("change", ["add", "update", "delete_first", "delete_last"])
+    def test_single_sample_change_is_recorded(self, change):
+        """Changing one sample through the sample API keeps the older version intact."""
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            before = copy.deepcopy(agent.project.get(**TARGET, with_id=True)["samples"])
+            history_id = _save_table(agent, lambda samples: _edit(samples[0]))
+
+            if change == "add":
+                agent.sample.add(
+                    **TARGET, sample_dict={"sample_name": "added", "protocol": "RRBS"}
+                )
+            elif change == "update":
+                agent.sample.update(
+                    **TARGET,
+                    sample_name=before[1]["sample_name"],
+                    update_dict={"protocol": "changed"},
+                )
+            elif change == "delete_first":
+                agent.sample.delete(**TARGET, sample_name=before[0]["sample_name"])
+            else:
+                agent.sample.delete(**TARGET, sample_name=before[-1]["sample_name"])
+
+            assert _old_samples(agent, history_id) == before
+
+            agent.project.restore(**TARGET, history_id=history_id)
+            assert agent.project.get(**TARGET, with_id=True)["samples"] == before
+
+    def test_overwrite_is_recorded(self):
+        """Overwriting a project keeps the version from before the overwrite."""
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            before = copy.deepcopy(agent.project.get(**TARGET, with_id=True)["samples"])
+            history_id = _save_table(agent, lambda samples: _edit(samples[0]))
+
+            prj = agent.project.get(**TARGET, with_id=True)
+            for sample in prj["samples"]:
+                del sample[PEPHUB_SAMPLE_ID_KEY]
+            del prj["samples"][0]
+            agent.project.create(
+                **TARGET, project=peprs.Project.from_dict(prj), overwrite=True
+            )
+
+            assert _old_samples(agent, history_id) == before
+
+    @pytest.mark.parametrize(
+        "later_change", ["edit", "delete_edited", "delete_inserted"]
+    )
+    def test_deleting_later_history_entry_keeps_older_ones(self, later_change):
+        """A later entry's changes are folded into the entry before it when it is deleted."""
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            before = copy.deepcopy(agent.project.get(**TARGET, with_id=True)["samples"])
+
+            if later_change == "delete_inserted":
+                first = _save_table(
+                    agent, lambda samples: samples.append(NEW_SAMPLE.copy())
+                )
+                second = _save_table(agent, lambda samples: samples.pop())
+            else:
+                first = _save_table(agent, lambda samples: _edit(samples[1]))
+                if later_change == "edit":
+                    second = _save_table(agent, lambda samples: _edit(samples[0], "x"))
+                else:
+                    second = _save_table(agent, lambda samples: samples.pop(1))
+
+            agent.project.delete_history(**TARGET, history_id=second)
+
+            assert _old_samples(agent, first) == before
+
+            agent.project.restore(**TARGET, history_id=first)
+            assert agent.project.get(**TARGET, with_id=True)["samples"] == before
+
+    def test_history_of_project_over_sample_limit(self):
+        """Projects over the sample limit get history, but a change over it drops history."""
+        target = {"namespace": "namespace1", "name": "big", "tag": "default"}
+        samples = [
+            {"sample_name": f"sample{number}", "protocol": "RRBS"}
+            for number in range(MAX_HISTORY_SAMPLES_NUMBER + 1)
+        ]
+        with PEPDBAgentContextManager(add_data=False) as agent:
+            agent.project.create(
+                **target,
+                project=peprs.Project.from_dict(
+                    {
+                        "config": {"pep_version": "2.1.0", "name": "big"},
+                        "samples": samples,
+                        "subsamples": [],
+                    }
+                ),
+            )
+            before = agent.project.get(**target, with_id=True)["samples"]
+
+            prj = agent.project.get(**target, with_id=True)
+            prj["samples"][0]["protocol"] = "changed"
+            agent.project.update(
+                **target, update_dict={"project": peprs.Project.from_dict(prj)}
+            )
+
+            history = agent.project.get_history(**target).history
+            assert len(history) == 1
+            assert (
+                agent.project.get_project_from_history(
+                    **target, history_id=history[0].change_id, raw=True, with_id=True
+                )["samples"]
+                == before
+            )
+
+            # A change bigger than the limit is not recorded, so no older entry is left
+            prj = agent.project.get(**target, with_id=True)
+            for sample in prj["samples"]:
+                sample["protocol"] = "all changed"
+            agent.project.update(
+                **target, update_dict={"project": peprs.Project.from_dict(prj)}
+            )
+
+            assert agent.project.get_history(**target).history == []
