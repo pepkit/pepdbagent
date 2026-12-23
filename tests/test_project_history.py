@@ -477,3 +477,35 @@ class TestProjectHistory:
             )
 
             assert agent.project.get_history(**target).history == []
+
+    @pytest.mark.parametrize(
+        "namespace, name",
+        [
+            ["namespace1", "amendments1"],
+        ],
+    )
+    def test_overwrite_without_history(self, namespace, name):
+        """record_history=False keeps no copy, and leaves no unopenable entries."""
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            prj = agent.project.get(namespace=namespace, name=name, tag="default")
+
+            agent.project.create(
+                project=prj,
+                namespace=namespace,
+                name=name,
+                tag="default",
+                overwrite=True,
+            )
+            assert (
+                len(agent.project.get_history(namespace, name, "default").history) == 1
+            )
+
+            agent.project.create(
+                project=prj,
+                namespace=namespace,
+                name=name,
+                tag="default",
+                overwrite=True,
+                record_history=False,
+            )
+            assert agent.project.get_history(namespace, name, "default").history == []

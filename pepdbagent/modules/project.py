@@ -311,6 +311,7 @@ class PEPDatabaseProject:
         pep_schema: str = None,
         overwrite: bool = False,
         update_only: bool = False,
+        record_history: bool = True,
     ) -> None:
         """Upload a project to the database.
 
@@ -325,6 +326,11 @@ class PEPDatabaseProject:
             pep_schema: Schema to associate, e.g., "namespace/name".
             overwrite: Overwrite the project if it already exists.
             update_only: Update the project if it exists; do nothing otherwise.
+            record_history: Keep the replaced version in the project's history when
+                overwriting. Set False for bulk loaders that re-upload generated
+                projects, where a copy of every old and new row per run is not worth
+                its storage. The project's older history is cleared either way,
+                because an unrecorded overwrite would leave it unopenable.
 
         Raises:
             ProjectUniqueNameError: If the project already exists and overwrite is False.
@@ -421,6 +427,7 @@ class PEPDatabaseProject:
                 pep_schema=pep_schema,
                 description=description,
                 pop=pop,
+                record_history=record_history,
             )
             return None
         else:
@@ -484,6 +491,7 @@ class PEPDatabaseProject:
                         pep_schema=pep_schema,
                         description=description,
                         pop=pop,
+                        record_history=record_history,
                     )
                     return None
 
@@ -506,6 +514,7 @@ class PEPDatabaseProject:
         pep_schema: int = None,
         description: str = "",
         pop: bool = False,
+        record_history: bool = True,
     ) -> None:
         """Overwrite an existing project with new content.
 
@@ -602,7 +611,13 @@ class PEPDatabaseProject:
                     )
                     for sample in new_samples
                 ]
-                if len(sample_changes) > MAX_HISTORY_SAMPLES_NUMBER:
+                if not record_history:
+                    _LOGGER.info(
+                        "record_history is False, so this overwrite, and the project's "
+                        "older history, won't be kept."
+                    )
+                    self._delete_all_history(session, found_prj.id)
+                elif len(sample_changes) > MAX_HISTORY_SAMPLES_NUMBER:
                     _LOGGER.warning(
                         f"More than {MAX_HISTORY_SAMPLES_NUMBER} samples changed at once. "
                         f"This change, and the project's older history, won't be kept."
