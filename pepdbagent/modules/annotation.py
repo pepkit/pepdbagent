@@ -450,13 +450,15 @@ class PEPDatabaseAnnotation:
             )
             order_by_obj = Projects.last_update_date
 
-        if desc and by == "name":
+        descending = (desc and by == "name") or (by != "name" and not desc)
+        if descending:
             order_by_obj = order_by_obj.desc()
 
-        elif by != "name" and not desc:
-            order_by_obj = order_by_obj.desc()
+        # None of the sort columns is unique, so rows that tie could land on two pages
+        # or on none. The project id breaks the tie and makes paging stable.
+        tiebreaker = Projects.id.desc() if descending else Projects.id
 
-        return statement.order_by(order_by_obj)
+        return statement.order_by(order_by_obj, tiebreaker)
 
     @staticmethod
     def _add_condition(

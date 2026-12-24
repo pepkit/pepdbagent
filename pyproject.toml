@@ -1,6 +1,6 @@
 [project]
 name = "pepdbagent"
-version = "0.13.1"
+version = "0.13.2"
 description = "A python-based database manager for portable encapsulated projects"
 readme = "README.md"
 license = "BSD-2-Clause"

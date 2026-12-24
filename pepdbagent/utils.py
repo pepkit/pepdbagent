@@ -156,6 +156,9 @@ def order_samples(results: dict) -> list[dict]:
     Returns:
         Ordered list of samples from root to leaf.
     """
+    if not results:
+        return []
+
     # Find the Root Node
     # Create a lookup dictionary for nodes by their GUIDs
     guid_lookup = {entry["guid"]: entry for entry in results.values()}

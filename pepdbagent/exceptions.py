@@ -116,6 +116,11 @@ class HistoryNotFoundError(PEPDatabaseAgentError):
         super().__init__(f"""History does not exist. {msg}""")
 
 
+class HistoryBrokenError(PEPDatabaseAgentError):
+    def __init__(self, msg: str = "") -> None:
+        super().__init__(f"""History cannot be replayed. {msg}""")
+
+
 class UserNotFoundError(PEPDatabaseAgentError):
     def __init__(self, msg: str = "") -> None:
         super().__init__(f"""User does not exist. {msg}""")

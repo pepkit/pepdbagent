@@ -1,3 +1,4 @@
+import copy
 import datetime
 import logging
 
@@ -9,8 +10,11 @@ from sqlalchemy.orm.attributes import flag_modified
 from pepdbagent.const import DEFAULT_TAG, PKG_NAME, SAMPLE_TABLE_INDEX_KEY
 from pepdbagent.db_utils import (
     BaseEngine,
+    HistoryProjects,
+    HistorySamples,
     Projects,
     Samples,
+    UpdateTypes,
     lock_project_statement,
 )
 from pepdbagent.exceptions import SampleAlreadyExistsError, SampleNotFoundError
@@ -107,6 +111,7 @@ class PEPDatabaseSample:
         sample_name: str,
         update_dict: dict,
         full_update: bool = False,
+        user: str = None,
     ) -> None:
         """Update a sample in the database.
 
@@ -117,6 +122,7 @@ class PEPDatabaseSample:
             sample_name: Name of the sample.
             update_dict: Dict of fields to update, e.g., {"sample_name": "s1", "protocol": "rna"}.
             full_update: Replace all sample fields if True, merge if False.
+            user: User performing the update (default: namespace).
 
         Raises:
             SampleNotFoundError: If the sample does not exist.
@@ -142,6 +148,9 @@ class PEPDatabaseSample:
             sample_mapping = session.scalar(statement)
 
             if sample_mapping:
+                old_sample = copy.deepcopy(sample_mapping.sample)
+                old_parent_guid = sample_mapping.parent_guid
+
                 if full_update:
                     sample_mapping.sample = update_dict
                 else:
@@ -160,6 +169,23 @@ class PEPDatabaseSample:
                 # This line needed due to: https://github.com/sqlalchemy/sqlalchemy/issues/5218
                 flag_modified(sample_mapping, "sample")
 
+                if sample_mapping.sample != old_sample:
+                    session.add(
+                        HistoryProjects(
+                            project_id=project_mapping.id,
+                            user=user or namespace,
+                            project_yaml=copy.deepcopy(project_mapping.config),
+                            sample_changes_mapping=[
+                                HistorySamples(
+                                    guid=sample_mapping.guid,
+                                    parent_guid=old_parent_guid,
+                                    sample_json=old_sample,
+                                    change_type=UpdateTypes.UPDATE,
+                                )
+                            ],
+                        )
+                    )
+
                 project_mapping.last_update_date = datetime.datetime.now(
                     datetime.timezone.utc
                 )
@@ -177,6 +203,7 @@ class PEPDatabaseSample:
         tag: str,
         sample_dict: dict,
         overwrite: bool = False,
+        user: str = None,
     ) -> None:
         """Add a sample to a project in the database.
 
@@ -186,6 +213,7 @@ class PEPDatabaseSample:
             tag: Tag of the project.
             sample_dict: Sample data, e.g., {"sample_name": "s1", "protocol": "rna"}.
             overwrite: Overwrite the sample if it already exists.
+            user: User performing the update (default: namespace).
 
         Raises:
             SampleAlreadyExistsError: If the sample exists and overwrite is False.
@@ -229,6 +257,21 @@ class PEPDatabaseSample:
                 )
 
                 session.add(sample_mapping)
+                session.add(
+                    HistoryProjects(
+                        project_id=project_mapping.id,
+                        user=user or namespace,
+                        project_yaml=copy.deepcopy(project_mapping.config),
+                        sample_changes_mapping=[
+                            HistorySamples(
+                                guid=sample_mapping.guid,
+                                parent_guid=sample_mapping.parent_guid,
+                                sample_json=sample_mapping.sample,
+                                change_type=UpdateTypes.INSERT,
+                            )
+                        ],
+                    )
+                )
                 session.commit()
                 return None
 
@@ -240,10 +283,11 @@ class PEPDatabaseSample:
             sample_name=sample_name,
             update_dict=sample_dict,
             full_update=True,
+            user=user,
         )
 
     @staticmethod
-    def _get_last_sample_guid(session: Session, project_id: int) -> str:
+    def _get_last_sample_guid(session: Session, project_id: int) -> str | None:
         """Get the guid of the last sample in the project chain.
 
         Args:
@@ -252,12 +296,12 @@ class PEPDatabaseSample:
             project_id: Database id of the project.
 
         Returns:
-            GUID of the last sample.
+            GUID of the last sample, or None if the project has no samples.
         """
         samples = session.scalars(
             select(Samples).where(Samples.project_id == project_id)
         )
-        return order_samples(
+        ordered_samples = order_samples(
             {
                 sample.guid: {
                     "sample": sample.sample,
@@ -266,7 +310,10 @@ class PEPDatabaseSample:
                 }
                 for sample in samples
             }
-        )[-1]["guid"]
+        )
+        if not ordered_samples:
+            return None
+        return ordered_samples[-1]["guid"]
 
     def delete(
         self,
@@ -274,6 +321,7 @@ class PEPDatabaseSample:
         name: str,
         tag: str,
         sample_name: str,
+        user: str = None,
     ) -> None:
         """Delete a sample from the database.
 
@@ -282,6 +330,7 @@ class PEPDatabaseSample:
             name: Name of the project.
             tag: Tag of the project.
             sample_name: Name of the sample.
+            user: User performing the update (default: namespace).
 
         Raises:
             SampleNotFoundError: If the sample does not exist.
@@ -309,6 +358,35 @@ class PEPDatabaseSample:
             if sample_mapping:
                 parent_mapping = sample_mapping.parent_mapping
                 child_mapping = sample_mapping.child_mapping
+
+                # Going back has to put the row back and hang the next row off it again,
+                # so the row after it is recorded as a change too.
+                sample_changes = [
+                    HistorySamples(
+                        guid=sample_mapping.guid,
+                        parent_guid=sample_mapping.parent_guid,
+                        sample_json=copy.deepcopy(sample_mapping.sample),
+                        change_type=UpdateTypes.DELETE,
+                    )
+                ]
+                if child_mapping:
+                    sample_changes.append(
+                        HistorySamples(
+                            guid=child_mapping.guid,
+                            parent_guid=sample_mapping.guid,
+                            sample_json=copy.deepcopy(child_mapping.sample),
+                            change_type=UpdateTypes.UPDATE,
+                        )
+                    )
+                session.add(
+                    HistoryProjects(
+                        project_id=project_mapping.id,
+                        user=user or namespace,
+                        project_yaml=copy.deepcopy(project_mapping.config),
+                        sample_changes_mapping=sample_changes,
+                    )
+                )
+
                 session.delete(sample_mapping)
                 if child_mapping:
                     child_mapping.parent_mapping = parent_mapping
