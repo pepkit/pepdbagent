@@ -1,6 +1,6 @@
 import logging
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta, timezone
 
 from sqlalchemy import delete, distinct, func, or_, select
 from sqlalchemy.orm import Session
@@ -243,7 +243,13 @@ class PEPDatabaseNamespace:
             number_of_month = 12 * 3
         else:
             number_of_month = 3
-        today_date = datetime.today().date() + timedelta(days=1)
+        # Times are stored in UTC, so build the window in UTC too. A local date would miss
+        # projects created after midnight UTC but before local midnight.
+        today_date = datetime.combine(
+            datetime.now(timezone.utc).date() + timedelta(days=1),
+            time.min,
+            timezone.utc,
+        )
         three_month_ago = today_date - timedelta(days=number_of_month * 30 + 1)
         statement_last_update = select(Projects.last_update_date).filter(
             Projects.last_update_date.between(three_month_ago, today_date)
