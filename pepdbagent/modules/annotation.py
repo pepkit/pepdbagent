@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 
 from sqlalchemy import and_, func, or_, select
@@ -524,7 +524,7 @@ class PEPDatabaseAnnotation:
             if filter_end_date:
                 end_date = convert_date_string_to_date(filter_end_date)
             else:
-                end_date = datetime.now()
+                end_date = datetime.now(timezone.utc)
             if filter_by == SUBMISSION_DATE_KEY:
                 statement = statement.filter(
                     Projects.submission_date.between(start_date, end_date)

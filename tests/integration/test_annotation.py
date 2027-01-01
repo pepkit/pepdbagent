@@ -221,6 +221,20 @@ class TestAnnotation:
             )
             assert len(result.results) == found_number
 
+    def test_search_filter_without_end_date_finds_new_projects(self):
+        # With no end date the filter runs up to now, so projects created moments ago
+        # must be found whatever the local time zone is.
+        with PEPDBAgentContextManager(add_data=True) as agent:
+            date_old = datetime.datetime.now() - datetime.timedelta(days=5)
+            result = agent.annotation.get(
+                namespace="namespace1",
+                query="ame",
+                admin="private_test",
+                filter_by="submission_date",
+                filter_start_date=date_old.strftime("%Y/%m/%d"),
+            )
+            assert len(result.results) == 2
+
     @pytest.mark.parametrize(
         "namespace, query, found_number",
         [

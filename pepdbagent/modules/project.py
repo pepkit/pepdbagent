@@ -1734,7 +1734,10 @@ class PEPDatabaseProject:
             session.execute(
                 delete(HistoryProjects).where(
                     HistoryProjects.update_time
-                    < (datetime.datetime.now() - datetime.timedelta(days=days))
+                    < (
+                        datetime.datetime.now(datetime.timezone.utc)
+                        - datetime.timedelta(days=days)
+                    )
                 )
             )
             session.commit()
