@@ -9,20 +9,9 @@ jobs:
     strategy:
       matrix:
         python-version: [ "3.11" ]
-        os: [ ubuntu-latest ] # can't use macOS when using service containers or container jobs
+        os: [ ubuntu-latest ] # the test database runs in docker, which ubuntu runners have
         r: [ release ]
     runs-on: ${{ matrix.os }}
-    services:
-      postgres:
-        image: postgres
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: pass8743hf9h23f87h437
-          POSTGRES_DB: pep-db
-          POSTGRES_HOST: localhost
-        ports:
-          - 5432:5432
-        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 5
 
     steps:
       - uses: actions/checkout@v6
@@ -34,8 +23,13 @@ jobs:
       - name: Install package with test dependencies
         run: pip install ".[test]"
 
+      - name: Start test database
+        run: tests/scripts/services.sh start
+
       - name: Run tests
         run: coverage run -m pytest
+        env:
+          RUN_INTEGRATION_TESTS: "true"
 
       - name: build coverage
         run: coverage html -i

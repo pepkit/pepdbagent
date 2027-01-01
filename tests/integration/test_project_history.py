@@ -14,7 +14,7 @@ from pepdbagent.db_utils import (
 )
 from pepdbagent.exceptions import HistoryBrokenError, HistoryNotFoundError
 
-from .utils import PEPDBAgentContextManager
+from ..utils import PEPDBAgentContextManager
 
 TARGET = {"namespace": "namespace1", "name": "amendments1", "tag": "default"}
 NEW_SAMPLE = {
@@ -82,10 +82,6 @@ def _write_old_history_entry(
         return entry.id
 
 
-@pytest.mark.skipif(
-    not PEPDBAgentContextManager().db_setup(),
-    reason="DB is not setup",
-)
 class TestProjectHistory:
     """
     Test project methods

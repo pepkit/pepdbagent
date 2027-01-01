@@ -4,13 +4,9 @@ import pytest
 
 from pepdbagent.exceptions import FilterError, ProjectNotFoundError
 
-from .utils import PEPDBAgentContextManager
+from ..utils import PEPDBAgentContextManager
 
 
-@pytest.mark.skipif(
-    not PEPDBAgentContextManager().db_setup(),
-    reason="DB is not setup",
-)
 class TestAnnotation:
     """
     Test function within annotation class

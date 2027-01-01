@@ -7,13 +7,9 @@ from pepdbagent.exceptions import (
     ViewNotFoundError,
 )
 
-from .utils import PEPDBAgentContextManager
+from ..utils import PEPDBAgentContextManager
 
 
-@pytest.mark.skipif(
-    not PEPDBAgentContextManager().db_setup(),
-    reason="DB is not setup",
-)
 class TestViews:
     """
     Test function within view class

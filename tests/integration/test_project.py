@@ -4,17 +4,13 @@ import pytest
 
 from pepdbagent.exceptions import ProjectNotFoundError
 
-from .utils import (
+from ..utils import (
     PEPDBAgentContextManager,
     get_path_to_example_file,
     list_of_available_peps,
 )
 
 
-@pytest.mark.skipif(
-    not PEPDBAgentContextManager().db_setup(),
-    reason="DB is not setup",
-)
 class TestProject:
     """
     Test project methods

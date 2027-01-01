@@ -12,13 +12,9 @@ from pepdbagent.exceptions import (
     SampleTableUpdateError,
 )
 
-from .utils import PEPDBAgentContextManager
+from ..utils import PEPDBAgentContextManager
 
 
-@pytest.mark.skipif(
-    not PEPDBAgentContextManager().db_setup(),
-    reason="DB is not setup",
-)
 class TestProjectUpdate:
     @pytest.mark.parametrize(
         "namespace, name,new_name",
@@ -422,10 +418,6 @@ class TestProjectUpdate:
             assert len(prj["samples"]) == 4
 
 
-@pytest.mark.skipif(
-    not PEPDBAgentContextManager().db_setup(),
-    reason="DB is not setup",
-)
 class TestUpdateProjectWithId:
     @pytest.mark.parametrize(
         "namespace, name",

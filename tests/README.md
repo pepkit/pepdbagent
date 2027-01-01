@@ -1,14 +1,24 @@
 # Test pepdbagent
 
-### How to run tests localy:
-1. Use or create empty database with next credentials:
-```txt
-docker run --rm -it --name pep-db \
-  -e POSTGRES_USER=postgres \
-  -e POSTGRES_PASSWORD=pass8743hf9h23f87h437 \
-  -e POSTGRES_DB=pep-db \
-  -p 127.0.0.1:5432:5432 postgres
+Plain `pytest` runs the tests that need no outside service. The tests in
+`tests/integration/` need a PostgreSQL database, so they are skipped unless
+`RUN_INTEGRATION_TESTS=true`.
+
+### Run every test, with a throwaway database
+
+This needs Docker and uv. It starts PostgreSQL in a container, runs the whole suite
+against it, and removes the container at the end:
+
+```bash
+./tests/scripts/test-integration.sh
 ```
 
+Extra arguments go to pytest, for example `./tests/scripts/test-integration.sh -k test_views`.
 
-2. Run pytest using this command: `pytest`
+### Keep a database running while you work
+
+```bash
+./tests/scripts/services.sh start     # PostgreSQL on port 5432
+RUN_INTEGRATION_TESTS=true pytest
+./tests/scripts/services.sh stop
+```

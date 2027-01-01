@@ -1,13 +1,15 @@
 import os
-import warnings
 
 import peprs
 import yaml
-from sqlalchemy.exc import OperationalError
 
 from pepdbagent import PEPDatabaseAgent
 
-DSN = "postgresql+psycopg://postgres:pass8743hf9h23f87h437@localhost:5432/pep-db"
+# The test database. tests/scripts/services.sh starts one with these credentials; the
+# host and port can be changed so that several runs can each use their own database.
+DB_HOST = os.environ.get("PEPDBAGENT_TEST_DB_HOST", "127.0.0.1")
+DB_PORT = os.environ.get("PEPDBAGENT_TEST_DB_PORT", "5432")
+DSN = f"postgresql+psycopg://postgres:pass8743hf9h23f87h437@{DB_HOST}:{DB_PORT}/pep-db"
 
 TESTS_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -144,16 +146,3 @@ class PEPDBAgentContextManager:
     @property
     def agent(self) -> PEPDatabaseAgent:
         return self._agent
-
-    def db_setup(self):
-        # Check if the database is setup
-        try:
-            PEPDatabaseAgent(dsn=self.url)
-        except OperationalError:
-            warnings.warn(
-                UserWarning(
-                    f"Skipping tests, because DB is not setup. {self.url}. To setup DB go to README.md"
-                )
-            )
-            return False
-        return True

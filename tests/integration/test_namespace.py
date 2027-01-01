@@ -4,13 +4,9 @@ import pytest
 
 from pepdbagent.exceptions import ProjectAlreadyInFavorites, ProjectNotInFavorites
 
-from .utils import PEPDBAgentContextManager
+from ..utils import PEPDBAgentContextManager
 
 
-@pytest.mark.skipif(
-    not PEPDBAgentContextManager().db_setup(),
-    reason="DB is not setup",
-)
 class TestNamespace:
     """
     Test function within namespace class
@@ -59,10 +55,6 @@ class TestNamespace:
             assert next(iter(stat_result.projects_created.values()), 0) == 30
 
 
-@pytest.mark.skipif(
-    not PEPDBAgentContextManager().db_setup(),
-    reason="DB is not setup",
-)
 class TestFavorites:
     """
     Test method related to favorites
@@ -174,10 +166,6 @@ class TestFavorites:
                     assert prj_annot.stars_number == 0
 
 
-@pytest.mark.skipif(
-    not PEPDBAgentContextManager().db_setup(),
-    reason="DB is not setup",
-)
 class TestUser:
     """
     Test methods within user class

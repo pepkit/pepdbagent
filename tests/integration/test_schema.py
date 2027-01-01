@@ -2,15 +2,11 @@ import pytest
 
 from pepdbagent.models import UpdateSchemaRecordFields, UpdateSchemaVersionFields
 
-from .utils import PEPDBAgentContextManager
+from ..utils import PEPDBAgentContextManager
 
 DEFAULT_SCHEMA_VERSION = "1.0.0"
 
 
-@pytest.mark.skipif(
-    not PEPDBAgentContextManager().db_setup(),
-    reason="DB is not setup",
-)
 class TestSchemas:
     @pytest.mark.parametrize(
         "namespace, name",

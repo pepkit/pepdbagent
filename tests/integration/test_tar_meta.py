@@ -1,16 +1,10 @@
 from datetime import datetime
 
-import pytest
-
 from pepdbagent.models import TarNamespaceModel
 
-from .utils import PEPDBAgentContextManager
+from ..utils import PEPDBAgentContextManager
 
 
-@pytest.mark.skipif(
-    not PEPDBAgentContextManager().db_setup(),
-    reason="DB is not setup",
-)
 class TestGeoTar:
     """
     Test project methods
